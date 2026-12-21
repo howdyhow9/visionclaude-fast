@@ -148,6 +148,15 @@ class SpeechManager: NSObject, ObservableObject {
     private let audioEngine = AVAudioEngine()
     private let requestBox = RecognitionRequestBox()
 
+    // Voice ID: recent mic audio and where the current utterance sits in it
+    let voiceBuffer = VoiceAudioBuffer()
+    private var utteranceStart = 0
+    private var speechSpan: (start: TimeInterval, end: TimeInterval)?
+    /// 16 kHz audio of the last utterance handed to `onSpeechPause`, for the voice check.
+    private(set) var lastUtterance: [Float] = []
+    private var captureStart = 0
+    private var engineStartedForCapture = false
+
     // TTS — ElevenLabs (direct REST, no package)
     private var elevenLabsClient: ElevenLabsTTSClient?
     private var elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM" // Rachel default
@@ -171,6 +180,7 @@ class SpeechManager: NSObject, ObservableObject {
     override init() {
         super.init()
         appleSynthesizer.delegate = self
+        VoiceID.shared.captureSource = self
     }
 
     // MARK: - Configuration
@@ -231,6 +241,8 @@ class SpeechManager: NSObject, ObservableObject {
         }
         recognitionRequest = request
         requestBox.set(request)
+        utteranceStart = voiceBuffer.totalSamples
+        speechSpan = nil
 
         listenGeneration += 1
         let generation = listenGeneration
@@ -249,6 +261,10 @@ class SpeechManager: NSObject, ObservableObject {
                 }
                 if let result {
                     self.transcribedText = result.bestTranscription.formattedString
+                    let segs = result.bestTranscription.segments
+                    if let first = segs.first, let last = segs.last, last.timestamp + last.duration > 0 {
+                        self.speechSpan = (first.timestamp, last.timestamp + last.duration)
+                    }
                     self.resetSilenceTimer()
                     if result.isFinal {
                         self.handleFinalResult()
@@ -271,6 +287,7 @@ class SpeechManager: NSObject, ObservableObject {
         // Reset audio engine to pick up current route (iPhone mic vs Bluetooth)
         audioEngine.reset()
         let inputNode = audioEngine.inputNode
+        NoiseFilter.apply(to: inputNode)
         // Use the node's ACTUAL output format — this adapts to whatever
         // audio route is active (iPhone mic = 48kHz, Bluetooth HFP = 16kHz)
         let recordingFormat = inputNode.outputFormat(forBus: 0)
@@ -280,11 +297,25 @@ class SpeechManager: NSObject, ObservableObject {
                          userInfo: [NSLocalizedDescriptionKey: "Audio input not ready — try again"])
         }
         let box = requestBox
+        let voice = voiceBuffer
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: recordingFormat) { buffer, _ in
             box.append(buffer) // audio thread: goes to whichever recognition is current, if any
+            voice.append(buffer)
         }
         audioEngine.prepare()
-        try audioEngine.start()
+        do {
+            try audioEngine.start()
+        } catch where inputNode.isVoiceProcessingEnabled {
+            // Some Bluetooth routes refuse voice processing: fall back to the plain mic rather than going deaf.
+            print("[Audio] Engine failed with noise filtering on, retrying without: \(error)")
+            inputNode.removeTap(onBus: 0)
+            audioEngine.stop()
+            try? inputNode.setVoiceProcessingEnabled(false)
+            let plain = inputNode.outputFormat(forBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 4096, format: plain) { buffer, _ in box.append(buffer); voice.append(buffer) }
+            audioEngine.prepare()
+            try audioEngine.start()
+        }
     }
 
     /// Ends the current recognition but leaves the mic engine running.
@@ -317,15 +348,31 @@ class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// Audio of what was just said: the recognizer's word timings when it has them, else the voiced
+    /// part of the last few seconds.
+    private func captureUtterance() {
+        let rate = VoiceAudioBuffer.sampleRate
+        if let span = speechSpan {
+            let from = utteranceStart + Int((span.start - 0.15) * rate)
+            let to = utteranceStart + Int((span.end + 0.25) * rate)
+            lastUtterance = voiceBuffer.samples(from: max(from, utteranceStart), to: to)
+        } else {
+            let recent = max(utteranceStart, voiceBuffer.totalSamples - Int(10 * rate))
+            lastUtterance = VoiceAudioBuffer.voicedOnly(voiceBuffer.samples(from: recent))
+        }
+    }
+
     private func handleSpeechPause() {
         let text = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        captureUtterance()
         stopListening()
         onSpeechPause?(text)
     }
 
     private func handleFinalResult() {
         let text = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        captureUtterance()
         stopListening()
         if text.isEmpty { onListeningEnded?() } else { onSpeechPause?(text) }
     }
@@ -518,5 +565,72 @@ enum QuickAnswers {
             return "It's \(f.string(from: now)), Sir."
         }
         return nil
+    }
+}
+
+// MARK: - Noise filtering
+
+/// Apple's voice processing on the mic: noise suppression, echo cancelling and automatic gain.
+/// It also makes the system "Voice Isolation" mic mode available for this app.
+enum NoiseFilter {
+    static let enabledKey = "noiseFilter.enabled"
+    static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+
+    /// Call while the engine is stopped, before reading the input format.
+    static func apply(to input: AVAudioInputNode) {
+        let want = isEnabled
+        if input.isVoiceProcessingEnabled != want {
+            do {
+                try input.setVoiceProcessingEnabled(want)
+            } catch {
+                print("[Audio] Voice processing \(want ? "on" : "off") failed: \(error)")
+                return
+            }
+        }
+        guard want else { return }
+        input.isVoiceProcessingAGCEnabled = true
+        input.isVoiceProcessingBypassed = false
+        if #available(iOS 17.0, *) {
+            // Don't turn music or Jarvis's own voice right down while listening.
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+    }
+
+    /// The mic mode the user picked in Control Center (Standard, Voice Isolation, Wide Spectrum).
+    static var micModeName: String {
+        switch AVCaptureDevice.activeMicrophoneMode {
+        case .voiceIsolation: return "Voice Isolation"
+        case .wideSpectrum: return "Wide Spectrum"
+        default: return "Standard"
+        }
+    }
+
+    /// Opens the system mic-mode picker so the user can choose Voice Isolation.
+    static func showMicModePicker() {
+        AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+    }
+}
+
+// MARK: - Voice ID setup recording
+
+extension SpeechManager: VoiceCaptureSource {
+    func beginVoiceCapture() throws {
+        if !audioEngine.isRunning {
+            try AudioSessionManager.shared.configureForVoiceChat()
+            try startAudioEngine()
+            engineStartedForCapture = true
+        }
+        captureStart = voiceBuffer.totalSamples
+    }
+
+    func endVoiceCapture() -> [Float] {
+        let audio = VoiceAudioBuffer.voicedOnly(voiceBuffer.samples(from: captureStart))
+        if engineStartedForCapture, !isListening {
+            audioEngine.stop()
+            audioEngine.inputNode.removeTap(onBus: 0)
+        }
+        engineStartedForCapture = false
+        return audio
     }
 }

@@ -5,7 +5,8 @@ import MediaPlayer
 import UserNotifications
 
 /// Simple device commands handled without Claude, so they answer in well under a second.
-/// Phone commands run on the iPhone; "Mac …" commands call the channel server's /instant endpoint.
+/// Everything means the iPhone unless the user names the Mac ("Mac", "MacBook", "laptop", "computer");
+/// those commands call the channel server's /instant endpoint.
 enum InstantCommands {
 
     enum Command: Equatable {
@@ -15,6 +16,10 @@ enum InstantCommands {
         case volume(Level)
         case music(Music)
         case timer(minutes: Int, seconds: Int)
+        case openOnPhone(app: String)
+        case shortcut(name: String, onMac: Bool, confirmed: Bool)
+        case confirmPending
+        case cancelPending
         case mac(action: String, app: String? = nil)
 
         enum Brightness: Equatable { case up, down, max, min }
@@ -27,6 +32,13 @@ enum InstantCommands {
     static func match(_ text: String) -> Command? {
         let q = normalize(text)
         if q.isEmpty { return nil }
+
+        // A yes/no answering "Shall I run …?" from a moment ago.
+        if Pending.current != nil {
+            if q.range(of: #"^(yes|yeah|yep|sure|ok|okay|do it|go ahead|run it|confirm|yes please|yes run it)$"#, options: .regularExpression) != nil { return .confirmPending }
+            if q.range(of: #"^(no|nope|cancel|don't|do not|stop|never mind|nevermind)$"#, options: .regularExpression) != nil { return .cancelPending }
+        }
+        if let sc = shortcutCommand(text) { return sc }
 
         // Mac commands first ("on my Mac" / "Mac …"), so "Mac volume up" isn't taken by the phone.
         if let mac = macCommand(q) { return mac }
@@ -89,20 +101,24 @@ enum InstantCommands {
         if q.range(of: #"^lock (my |the )?(mac|computer|laptop)$"#, options: .regularExpression) != nil {
             return .mac(action: "lock")
         }
-        // Tabs only exist on the Mac, so these need no "on my Mac".
-        if core.range(of: #"^(open (a )?)?new tab$"#, options: .regularExpression) != nil { return .mac(action: "new_tab") }
-        if core.range(of: #"^(go to (the )?)?next tab$"#, options: .regularExpression) != nil { return .mac(action: "next_tab") }
-        if core.range(of: #"^(go (back )?to (the )?)?(previous|last) tab$"#, options: .regularExpression) != nil { return .mac(action: "previous_tab") }
-        // The phone can't open apps, so "open Spotify" means the Mac. "open my email" etc. go to Jarvis instead.
+        if q.range(of: #"^((what's|what is|how's|how is) )?(the |my )?mac('s)? battery( level| life)?$|^((what's|what is|how's|how is) )?(the |my )?battery( level| life)? on (my |the )?mac$|^is (my |the )?mac charging$|^how much battery (does|has) (my |the )?mac( got| have)?( left)?$"#,
+                   options: .regularExpression) != nil {
+            return .mac(action: "battery")
+        }
+        // No Mac named: "open Maps" opens the iPhone app.
         if !onMac, let m = core.range(of: #"^(open|launch) "#, options: .regularExpression) {
             let app = String(core[m.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !app.isEmpty, app.count <= 40,
-               app.range(of: #"^(the|my|a|an|this|that|your|up|it)\b"#, options: .regularExpression) == nil {
-                return .mac(action: "open", app: app)
-            }
+            if PhoneApps.url(for: app) != nil { return .openOnPhone(app: app) }
+            return nil
         }
         guard onMac else { return nil }
         switch true {
+        case core.range(of: #"^(open (a )?)?new tab$"#, options: .regularExpression) != nil:
+            return .mac(action: "new_tab")
+        case core.range(of: #"^(go to (the )?)?next tab$"#, options: .regularExpression) != nil:
+            return .mac(action: "next_tab")
+        case core.range(of: #"^(go (back )?to (the )?)?(previous|last) tab$"#, options: .regularExpression) != nil:
+            return .mac(action: "previous_tab")
         case core.range(of: #"^(volume up|turn (it |the volume )?up|louder)$"#, options: .regularExpression) != nil:
             return .mac(action: "volume_up")
         case core.range(of: #"^(volume down|turn (it |the volume )?down|quieter)$"#, options: .regularExpression) != nil:
@@ -121,6 +137,46 @@ enum InstantCommands {
             if !app.isEmpty, app.count <= 40 { return .mac(action: "open", app: app) }
         }
         return nil
+    }
+
+    /// "run my Heading Home shortcut", "run shortcut Take a Break", "… on my Mac". Keeps the name's capitals.
+    private static func shortcutCommand(_ text: String) -> Command? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^(hey )?jarvis[,.]?\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)^(please|can you|could you)\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[.?!,]+$"#, with: "", options: .regularExpression)
+        var onMac = false
+        if let r = t.range(of: #"(?i)\s+on\s+(my|the)\s+(mac ?book( pro| air)?|mac|imac|laptop|computer)$"#, options: .regularExpression) {
+            onMac = true
+            t.removeSubrange(r)
+        }
+        let patterns = [
+            #"(?i)^(?:run|start)\s+(?:the\s+|my\s+)?shortcut\s+(?:called\s+|named\s+)?(.+)$"#,
+            #"(?i)^(?:run|start)\s+(?:my\s+|the\s+)?(.+?)\s+shortcut$"#,
+        ]
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p),
+                  let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
+                  let r = Range(m.range(at: 1), in: t) else { continue }
+            let name = t[r].trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’ ").union(.whitespaces))
+            if !name.isEmpty, name.count <= 60 { return .shortcut(name: name, onMac: onMac, confirmed: false) }
+        }
+        return nil
+    }
+
+    /// Shortcut names that suggest sending, paying or deleting: ask first.
+    static func isRisky(_ shortcutName: String) -> Bool {
+        shortcutName.range(of: #"(?i)\b(send|text|message|email|mail|pay|money|transfer|venmo|buy|order|purchase|delete|remove|erase|post|tweet|share|call|lock|unlock|door|garage)\b"#,
+                           options: .regularExpression) != nil
+    }
+
+    /// One action waiting for a yes, valid for 30 seconds.
+    enum Pending {
+        private static var command: Command?
+        private static var expires = Date.distantPast
+        static var current: Command? { Date() < expires ? command : nil }
+        static func set(_ c: Command) { command = c; expires = Date().addingTimeInterval(30) }
+        static func clear() { command = nil; expires = .distantPast }
     }
 
     private static func timerCommand(_ q: String) -> Command? {
@@ -155,6 +211,9 @@ enum InstantCommands {
             .split(separator: " ").joined(separator: " ")
             .replacingOccurrences(of: #"^(hey )?jarvis |^(please |can you |could you )|( please| jarvis| for me)$"#,
                                   with: "", options: .regularExpression)
+            // Every name for the computer means "mac": MacBook Pro, iMac, laptop …
+            .replacingOccurrences(of: #"\b(macbook( pro| air)?|mac ?book|imac|mac mini|mac studio|laptop|computer)\b"#,
+                                  with: "mac", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
 
@@ -219,6 +278,41 @@ enum InstantCommands {
         case .timer(let minutes, let seconds):
             return await scheduleTimer(totalSeconds: minutes * 60 + seconds, minutes: minutes, seconds: seconds)
 
+        case .confirmPending:
+            guard let pending = Pending.current else { return "There's nothing waiting for a yes." }
+            Pending.clear()
+            if case .shortcut(let name, let onMac, _) = pending {
+                return await run(.shortcut(name: name, onMac: onMac, confirmed: true))
+            }
+            return await run(pending)
+
+        case .cancelPending:
+            Pending.clear()
+            return "Cancelled."
+
+        case .shortcut(let name, let onMac, let confirmed):
+            if !confirmed, isRisky(name) {
+                Pending.set(command)
+                return "Shall I run \(name)\(onMac ? " on your Mac" : ""), Sir?"
+            }
+            if onMac { return await runOnMac(action: "shortcut", app: name) }
+            var c = URLComponents(string: "shortcuts://x-callback-url/run-shortcut")!
+            c.queryItems = [
+                URLQueryItem(name: "name", value: name),
+                URLQueryItem(name: "x-success", value: "claudevision://shortcut-done"),
+                URLQueryItem(name: "x-error", value: "claudevision://shortcut-failed?name=\(name)"),
+                URLQueryItem(name: "x-cancel", value: "claudevision://shortcut-done"),
+            ]
+            guard let url = c.url, await UIApplication.shared.open(url) else {
+                return "I couldn't open Shortcuts."
+            }
+            return "Running \(name)."
+
+        case .openOnPhone(let app):
+            guard let url = PhoneApps.url(for: app) else { return "I can't open that on the phone." }
+            let opened = await UIApplication.shared.open(url)
+            return opened ? "Opening \(PhoneApps.displayName(app))." : "\(PhoneApps.displayName(app)) isn't on your phone, Sir."
+
         case .mac(let action, let app):
             return await runOnMac(action: action, app: app)
         }
@@ -262,7 +356,7 @@ enum InstantCommands {
               let url = URL(string: "http://\(config.gatewayHost):\(config.gatewayPort)/instant") else {
             return "Connect to your Mac first, Sir."
         }
-        var request = URLRequest(url: url, timeoutInterval: 5)
+        var request = URLRequest(url: url, timeoutInterval: action == "shortcut" ? 90 : 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(config.channelToken)", forHTTPHeaderField: "Authorization")
@@ -297,5 +391,38 @@ final class VolumeControl {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             slider.value = value
         }
+    }
+}
+
+/// iPhone apps Jarvis can open by voice. iOS only allows opening other apps through their link schemes.
+enum PhoneApps {
+    private static let schemes: [String: String] = [
+        "maps": "maps://", "apple maps": "maps://", "google maps": "comgooglemaps://",
+        "music": "music://", "apple music": "music://", "spotify": "spotify://", "youtube": "youtube://",
+        "youtube music": "youtubemusic://", "podcasts": "podcasts://",
+        "messages": "sms:", "mail": "message://", "gmail": "googlegmail://", "outlook": "ms-outlook://",
+        "calendar": "calshow://", "photos": "photos-redirect://", "notes": "mobilenotes://",
+        "reminders": "x-apple-reminderkit://", "files": "shareddocuments://", "wallet": "shoebox://",
+        "weather": "weather://", "health": "x-apple-health://", "app store": "itms-apps://",
+        "safari": "x-web-search://", "chrome": "googlechrome://", "google chrome": "googlechrome://",
+        "whatsapp": "whatsapp://", "telegram": "tg://", "instagram": "instagram://", "slack": "slack://",
+        "zoom": "zoomus://", "netflix": "nflx://", "uber": "uber://", "amazon": "com.amazon.mobile.shopping://",
+        "tailscale": "tailscale://", "shortcuts": "shortcuts://", "settings": "app-settings:",
+    ]
+
+    private static func key(_ spoken: String) -> String {
+        spoken.lowercased()
+            .replacingOccurrences(of: #"^(the |my )|( app)$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    static func url(for spoken: String) -> URL? {
+        let k = key(spoken)
+        if k == "settings" { return URL(string: UIApplication.openSettingsURLString) }
+        return schemes[k].flatMap(URL.init(string:))
+    }
+
+    static func displayName(_ spoken: String) -> String {
+        key(spoken).split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 }

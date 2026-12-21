@@ -18,6 +18,13 @@ struct SettingsView: View {
     @State private var keyError: String?
     @State private var loaded = false
     @AppStorage(WakeWord.enabledKey) private var wakeWordEnabled = true
+    @AppStorage(NoiseFilter.enabledKey) private var noiseFilterEnabled = true
+    @State private var micModeName = NoiseFilter.micModeName
+    @ObservedObject private var voiceID = VoiceID.shared
+    @AppStorage(VoiceID.enabledKey) private var voiceIDEnabled = true
+    @AppStorage(VoiceID.sensitivityKey) private var voiceIDSensitivity = VoiceID.Sensitivity.normal.rawValue
+    @State private var showVoiceSetup = false
+    @State private var confirmForgetVoice = false
     @AppStorage(DirectModel.key) private var directModel = DirectModel.haiku.rawValue
     @AppStorage(DirectRouting.key) private var directRouting = DirectRouting.phoneFirst.rawValue
     @State private var newClaudeKey = ""
@@ -647,6 +654,32 @@ struct SettingsView: View {
                 Toggle("Wake phrase “Hey Jarvis”", isOn: $wakeWordEnabled)
             }
 
+            HStack(spacing: 14) {
+                settingIcon("waveform.badge.minus", color: .green)
+                Toggle("Noise filtering", isOn: $noiseFilterEnabled)
+            }
+
+            if noiseFilterEnabled {
+                Button {
+                    NoiseFilter.showMicModePicker()
+                } label: {
+                    HStack(spacing: 14) {
+                        settingIcon("person.wave.2", color: .green)
+                        Text("Mic Mode")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(micModeName)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    micModeName = NoiseFilter.micModeName
+                }
+            }
+
+            voiceIDRows
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
                     settingIcon("waveform", color: .green)
@@ -676,7 +709,55 @@ struct SettingsView: View {
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
         } footer: {
-            Text("With the wake phrase on, only what you say after “Hey Jarvis” is sent. Follow-ups within 10 seconds of a reply need no wake phrase. Pause threshold controls how long VisionClaude waits after you stop speaking before sending.")
+            Text("Voice ID learns your voice from 3 sentences and ignores requests from anyone else. It runs only on this phone; your voiceprint never leaves it. If it ignores you, choose Relaxed or re-record with your glasses on. Noise filtering removes background noise and echo. For crowded places, set Mic Mode to Voice Isolation (it works once the mic has been on; changes apply after you reconnect). With the wake phrase on, only what you say after “Hey Jarvis” is sent. Follow-ups within 10 seconds of a reply need no wake phrase. Pause threshold controls how long VisionClaude waits after you stop speaking before sending.")
+        }
+    }
+
+    // MARK: - Voice ID
+
+    @ViewBuilder
+    private var voiceIDRows: some View {
+        if voiceID.isEnrolled {
+            HStack(spacing: 14) {
+                settingIcon("person.crop.circle.badge.checkmark", color: .green)
+                Toggle("Voice ID (only my voice)", isOn: $voiceIDEnabled)
+            }
+            if voiceIDEnabled {
+                HStack(spacing: 14) {
+                    settingIcon("slider.horizontal.3", color: .green)
+                    Picker("Strictness", selection: $voiceIDSensitivity) {
+                        ForEach(VoiceID.Sensitivity.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                    }
+                }
+                if let score = voiceID.lastScore, let ok = voiceID.lastAccepted {
+                    HStack(spacing: 14) {
+                        settingIcon(ok ? "checkmark.seal" : "xmark.seal", color: ok ? .green : .orange)
+                        Text("Last request")
+                        Spacer()
+                        Text("\(ok ? "You" : "Not you") · \(Int(score * 100))% match")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("Re-record My Voice") { showVoiceSetup = true }
+                .sheet(isPresented: $showVoiceSetup) { VoiceIDSetupView() }
+            Button("Forget My Voice", role: .destructive) { confirmForgetVoice = true }
+                .confirmationDialog("Delete your voiceprint from this phone?", isPresented: $confirmForgetVoice, titleVisibility: .visible) {
+                    Button("Forget My Voice", role: .destructive) { voiceID.forget() }
+                }
+        } else {
+            Button {
+                showVoiceSetup = true
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("person.crop.circle.badge.plus", color: .green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Set Up Voice ID").foregroundStyle(.primary)
+                        Text("Only respond to your voice").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .sheet(isPresented: $showVoiceSetup) { VoiceIDSetupView() }
         }
     }
 

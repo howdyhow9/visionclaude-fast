@@ -12,7 +12,9 @@
 		1A238EAD9D1126CF37177585 /* ClaudeConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0730CD29BE25A17AA11DBD6B /* ClaudeConfig.swift */; };
 		25A8B74F9507C6E8039685DE /* SessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FAB5518FCC84C79B8DCA9A /* SessionViewModel.swift */; };
 		26DF4D6AB4300A244E2F9993 /* MWDATCamera in Frameworks */ = {isa = PBXBuildFile; productRef = F89EE55D2F5EFD824C5EAAA1 /* MWDATCamera */; };
+		2956D4F2D83A78F319F45D26 /* SpeakerEmbedding.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = A9A7DDF80975950136442370 /* SpeakerEmbedding.mlpackage */; };
 		2F08588A0FA5377BED01C1DB /* FrameSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 704D8A46187AD105F8BE0E3F /* FrameSource.swift */; };
+		3A58DF02E37F719D4E79CE3B /* VoiceID.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4418BE2A70DC82DA8F85A5F1 /* VoiceID.swift */; };
 		3FDF7F0AAA360B8773806769 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6CC34BA60D99796648D08667 /* Preview Assets.xcassets */; };
 		469CFAAD6292414FB1833B6F /* ModeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F97A69C4B33A208E5B740199 /* ModeManager.swift */; };
 		513C996089182BCDA9EC21E6 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6399D29511D56878F01F5204 /* CameraManager.swift */; };
@@ -39,6 +41,7 @@
 		105C6C4EF84EBE616D5A38CA /* GrokAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokAPI.swift; sourceTree = "<group>"; };
 		3F3069E25AC77AD72DFEB548 /* ClaudeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeBridge.swift; sourceTree = "<group>"; };
 		43B211DB3670DC6B1096A7F0 /* VisionMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionMode.swift; sourceTree = "<group>"; };
+		4418BE2A70DC82DA8F85A5F1 /* VoiceID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceID.swift; sourceTree = "<group>"; };
 		485A5E24F72ECE1BCAB326AD /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		57FAB5518FCC84C79B8DCA9A /* SessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionViewModel.swift; sourceTree = "<group>"; };
 		5F8AA23E7B6922ACB9BDD28E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -50,6 +53,7 @@
 		92D88A83F09D5107BD2F91B6 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		98E55A0878E3210165D23655 /* ClaudeVision.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ClaudeVision.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A8E90C88695104B07FA55E66 /* BotRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotRelay.swift; sourceTree = "<group>"; };
+		A9A7DDF80975950136442370 /* SpeakerEmbedding.mlpackage */ = {isa = PBXFileReference; path = SpeakerEmbedding.mlpackage; sourceTree = "<group>"; };
 		D0BC356D66DFF1B96A3C1699 /* TranscriptView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptView.swift; sourceTree = "<group>"; };
 		D1533204F4B0090BB686560D /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionManager.swift; sourceTree = "<group>"; };
 		D80B4A559F7D180D8DCE6033 /* ClaudeVisionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeVisionApp.swift; sourceTree = "<group>"; };
@@ -129,6 +133,7 @@
 				08D2DAC36AF598B6CBB0234C /* InstantCommands.swift */,
 				F0160BE25F91F5DE8B717653 /* RayBanManager.swift */,
 				ED8607622DE3C3A56C5185B5 /* SpeechManager.swift */,
+				4418BE2A70DC82DA8F85A5F1 /* VoiceID.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -147,6 +152,7 @@
 				5F8AA23E7B6922ACB9BDD28E /* Assets.xcassets */,
 				D80B4A559F7D180D8DCE6033 /* ClaudeVisionApp.swift */,
 				8206037DFED6213BCCDF3719 /* Info.plist */,
+				A9A7DDF80975950136442370 /* SpeakerEmbedding.mlpackage */,
 				0874139E64E32E93EA1F8905 /* Models */,
 				CC8DB6193D768868734D8483 /* Preview Content */,
 				BCA54CF6CF615CFD7E8C7D4D /* Services */,
@@ -249,9 +255,11 @@
 				7B9EB5C35AA99FFC8E91F8B2 /* RayBanManager.swift in Sources */,
 				25A8B74F9507C6E8039685DE /* SessionViewModel.swift in Sources */,
 				856B82DACC849A0DC24A9525 /* SettingsView.swift in Sources */,
+				2956D4F2D83A78F319F45D26 /* SpeakerEmbedding.mlpackage in Sources */,
 				6405C8BC1770E52F7FF48717 /* SpeechManager.swift in Sources */,
 				83375B61622FFB28135BDCA2 /* TranscriptView.swift in Sources */,
 				98363E750004AD195EEF95DE /* VisionMode.swift in Sources */,
+				3A58DF02E37F719D4E79CE3B /* VoiceID.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

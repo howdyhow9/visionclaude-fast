@@ -425,6 +425,12 @@ class SessionViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: .jarvisSay)
+            .compactMap { $0.object as? String }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] text in self?.speakInstant(user: "", answer: text) }
+            .store(in: &cancellables)
+
         speechManager.onStopCommand = { [weak self] in
             Task { @MainActor in self?.stopReply() }
         }
@@ -452,8 +458,12 @@ class SessionViewModel: ObservableObject {
     /// Spoken input only goes to the assistant after "Hey Jarvis", or as a follow-up
     /// shortly after the wake phrase or a reply. Everything else is dropped on the phone.
     private func handleHeard(_ text: String) async {
+        if VoiceID.shared.isEnrolling { // the setup screen is recording
+            currentTranscription = ""
+            return
+        }
         guard WakeWord.isEnabled else {
-            await answerOrSend(text)
+            if await soundsLikeOwner(text) { await answerOrSend(text) } else { startListening() }
             return
         }
         let awake = awakeUntil.map { Date() < $0 } ?? false
@@ -464,6 +474,9 @@ class SessionViewModel: ObservableObject {
             currentTranscription = ""
             stopReply()
             resumeWakeListening(after: 0.3)
+        } else if (command != nil || awake), !(await soundsLikeOwner(text)) {
+            // Someone else said it: ignore quietly and keep listening.
+            resumeWakeListening(after: 0.2)
         } else if let command, command.isEmpty {
             // Only "Hey Jarvis": acknowledge and wait for the request.
             wakeAcknowledged()
@@ -512,7 +525,7 @@ class SessionViewModel: ObservableObject {
 
     /// Show and speak an answer produced on the phone (no Claude call).
     private func speakInstant(user text: String, answer: String) {
-        transcript.append(TranscriptMessage(role: .user, text: text))
+        if !text.isEmpty { transcript.append(TranscriptMessage(role: .user, text: text)) }
         transcript.append(TranscriptMessage(role: .assistant, text: answer))
         currentTranscription = ""
         state = .speaking
@@ -588,6 +601,19 @@ class SessionViewModel: ObservableObject {
             speechManager.stopSpeaking() // the normal end-of-speech path resumes listening
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// Voice ID: true if the last utterance sounds like the enrolled user (or voice ID is off).
+    private func soundsLikeOwner(_ text: String) async -> Bool {
+        switch await VoiceID.shared.check(speechManager.lastUtterance) {
+        case .accepted, .skipped:
+            return true
+        case .rejected(let score):
+            currentTranscription = ""
+            transcript.append(TranscriptMessage(role: .assistant,
+                text: "Ignored “\(text)”: it didn't sound like you (match \(Int(score * 100))%)."))
+            return false
+        }
     }
 
     private func wakeAcknowledged() {

@@ -357,6 +357,35 @@ end if`)
       const ok = await run(['/usr/bin/open', found.path])
       return ok ? { ok, say: `Opening ${found.name}.` } : { ok, say: `${found.name} wouldn't open.` }
     }
+    case 'battery': {
+      const p = Bun.spawn(['/usr/bin/pmset', '-g', 'batt'], { stdout: 'pipe', stderr: 'ignore' })
+      const out = await new Response(p.stdout).text()
+      const pct = out.match(/(\d+)%/)?.[1]
+      if (!pct) return { ok: true, say: "Your Mac doesn't have a battery, Sir. It's on mains power." }
+      const ac = /AC Power/.test(out)
+      const state = /charged/.test(out) ? 'fully charged' : /discharging/.test(out) ? 'on battery' : /charging/.test(out) ? 'charging' : ac ? 'on power' : 'on battery'
+      const left = out.match(/(\d+:\d+) remaining/)?.[1]
+      const time = left && left !== '0:00' && state === 'on battery' ? `, about ${left.replace(':', ' hours ')} minutes left` : ''
+      return { ok: true, say: `Your Mac is at ${pct} percent, ${state}${time}.` }
+    }
+    case 'shortcut': {
+      // Run one of the user's own Mac Shortcuts by name (matched case-insensitively against `shortcuts list`).
+      const spoken = (app ?? '').trim().toLowerCase()
+      const list = Bun.spawn(['/usr/bin/shortcuts', 'list'], { stdout: 'pipe', stderr: 'ignore' })
+      const names = (await new Response(list.stdout).text()).split('\n').map(s => s.trim()).filter(Boolean)
+      const digits: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10' }
+      const squash = (s: string) => s.toLowerCase().replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/g, w => digits[w]).replace(/[^a-z0-9]/g, '')
+      const name = names.find(n => n.toLowerCase() === spoken) ?? names.find(n => squash(n) === squash(spoken))
+        ?? names.find(n => squash(n).startsWith(squash(spoken)))
+        ?? (spoken.length >= 4 ? names.find(n => squash(n).includes(squash(spoken))) : undefined)
+      if (!name) return { ok: false, say: `I couldn't find a shortcut called ${app} on your Mac.` }
+      const p = Bun.spawn(['/usr/bin/shortcuts', 'run', name], { stdout: 'ignore', stderr: 'ignore' })
+      const timer = setTimeout(() => p.kill(), 80_000)
+      const code = await p.exited
+      clearTimeout(timer)
+      logActivity({ ts: new Date().toISOString(), direction: 'in', source: 'instant', text: `shortcut ${name} → ${code}` })
+      return code === 0 ? { ok: true, say: `Done, ${name} ran on your Mac.` } : { ok: false, say: `${name} didn't finish on your Mac.` }
+    }
     case 'new_tab':
       return instantKey('cmd+t')
     case 'next_tab':
