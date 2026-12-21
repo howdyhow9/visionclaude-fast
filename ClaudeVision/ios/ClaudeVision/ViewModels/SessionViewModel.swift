@@ -496,10 +496,22 @@ class SessionViewModel: ObservableObject {
             await askExistingBot(question, displayed: corrected)
             return
         }
+        // Device commands (battery, flashlight, volume, timers, "lock my Mac" …) skip Claude entirely.
+        if !isProcessing, let command = InstantCommands.match(text) {
+            currentTranscription = ""
+            let answer = await InstantCommands.run(command)
+            speakInstant(user: text, answer: answer)
+            return
+        }
         guard !isProcessing, let answer = QuickAnswers.answer(for: text) else {
             await handleUserSpeech(text)
             return
         }
+        speakInstant(user: text, answer: answer)
+    }
+
+    /// Show and speak an answer produced on the phone (no Claude call).
+    private func speakInstant(user text: String, answer: String) {
         transcript.append(TranscriptMessage(role: .user, text: text))
         transcript.append(TranscriptMessage(role: .assistant, text: answer))
         currentTranscription = ""
@@ -564,6 +576,7 @@ class SessionViewModel: ObservableObject {
     /// Stop talking now. If Claude is still working on an answer, don't speak it when it arrives.
     func stopReply() {
         awakeUntil = nil
+        InstantCommands.stopMac()
         botRequest?.cancel()
         botRequest = nil
         if isProcessing && !speechManager.isSpeaking {

@@ -53,7 +53,7 @@ enum DirectRouting: String, CaseIterable {
 
     /// Requests that need the Mac's tools (connectors, files, face memory).
     static func needsMac(_ text: String) -> Bool {
-        text.range(of: #"\b(e-?mail|gmail|inbox|mail|drive|calendar|meeting|schedule|appointment|event|save|send|share|upload|remember|forget|note|notes|who is (this|that|he|she)|this person|face|recogni[sz]e|people|my mac|reminder|search my|my files|document)\b"#,
+        text.range(of: #"\b(e-?mail|gmail|inbox|mail|drive|calendar|meeting|schedule|appointment|event|save|send|share|upload|remember|forget|note|notes|who is (this|that|he|she)|this person|face|recogni[sz]e|people|my mac|on (the )?mac|computer|laptop|reminder|search my|my files|document|open|launch|quit|close|click|type|press|tab|window|app|apps|browser|chrome|safari|spotify|slack|whatsapp|finder|screen)\b"#,
                    options: [.regularExpression, .caseInsensitive]) != nil
     }
 }

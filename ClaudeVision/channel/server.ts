@@ -21,10 +21,11 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync } from 'fs'
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
+import { macTools, macToolNames, handleMacTool, stopMac, instantKey } from './mac-control/mac-control.ts'
 
 // ── Config ──────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
@@ -197,12 +198,14 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['message_id', 'text'],
       },
     },
+    ...macTools,
   ],
 }))
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
   try {
+    if (macToolNames.has(req.params.name)) return await handleMacTool(req.params.name, args)
     switch (req.params.name) {
       case 'reply': {
         const text = args.text as string
@@ -279,6 +282,93 @@ function mime(ext: string) {
     '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.txt': 'text/plain',
   }
   return m[ext] ?? 'application/octet-stream'
+}
+
+// ── Instant Mac commands ────────────────────────────────────────────────
+// Only these fixed actions run. Arguments are passed as an array (no shell).
+async function run(cmd: string[]): Promise<boolean> {
+  const p = Bun.spawn(cmd, { stdout: 'ignore', stderr: 'ignore' })
+  return (await p.exited) === 0
+}
+
+const osa = (script: string) => run(['/usr/bin/osascript', '-e', script])
+
+const MUSIC_TARGET = `if application "Spotify" is running then
+  set target to "Spotify"
+else
+  set target to "Music"
+end if`
+
+// Spoken app names are lowercase and loose ("chrome", "vs code"): match against installed apps.
+const APP_DIRS = ['/Applications', '/Applications/Utilities', '/System/Applications', '/System/Applications/Utilities', join(homedir(), 'Applications')]
+const APP_ALIASES: Record<string, string> = { 'vs code': 'visual studio code', vscode: 'visual studio code', chrome: 'google chrome', settings: 'system settings' }
+
+function findApp(spoken: string): { name: string; path: string } | undefined {
+  const apps: { name: string; path: string }[] = []
+  for (const dir of APP_DIRS) {
+    try {
+      for (const f of readdirSync(dir)) if (f.endsWith('.app')) apps.push({ name: f.slice(0, -4), path: join(dir, f) })
+    } catch {}
+  }
+  const want = APP_ALIASES[spoken.toLowerCase()] ?? spoken.toLowerCase()
+  const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return apps.find(a => a.name.toLowerCase() === want)
+    ?? apps.find(a => squash(a.name) === squash(want))
+    ?? apps.find(a => a.name.toLowerCase().startsWith(want))
+    ?? apps.find(a => want.length >= 4 && a.name.toLowerCase().includes(want))
+}
+
+async function runInstant(action: string, app?: string): Promise<{ ok: boolean; say: string }> {
+  switch (action) {
+    case 'lock':
+      return (await run(['/usr/bin/pmset', 'displaysleepnow']))
+        ? { ok: true, say: 'Your Mac is locked, Sir.' }
+        : { ok: false, say: "I couldn't lock your Mac." }
+    case 'volume_up':
+    case 'volume_down': {
+      const delta = action === 'volume_up' ? 15 : -15
+      const ok = await osa(`set v to (output volume of (get volume settings)) + (${delta})
+if v > 100 then set v to 100
+if v < 0 then set v to 0
+set volume output volume v without output muted`)
+      return ok ? { ok, say: action === 'volume_up' ? 'Mac volume up.' : 'Mac volume down.' } : { ok, say: "I couldn't change the Mac volume." }
+    }
+    case 'mute':
+      return (await osa('set volume with output muted'))
+        ? { ok: true, say: 'Mac muted.' }
+        : { ok: false, say: "I couldn't mute the Mac." }
+    case 'playpause':
+    case 'next': {
+      const verb = action === 'next' ? 'next track' : 'playpause'
+      const ok = await osa(`${MUSIC_TARGET}
+if target is "Spotify" then
+  tell application "Spotify" to ${verb}
+else
+  tell application "Music" to ${verb}
+end if`)
+      return ok ? { ok, say: action === 'next' ? 'Next track on the Mac.' : 'Done.' }
+                : { ok, say: 'I need permission to control music. Check the prompt on your Mac.' }
+    }
+    case 'open': {
+      const name = (app ?? '').trim()
+      if (!/^[A-Za-z0-9 .&'+-]{1,40}$/.test(name)) return { ok: false, say: "I didn't catch which app." }
+      const found = findApp(name)
+      if (!found) return { ok: false, say: `I couldn't find an app called ${name} on your Mac.` }
+      const ok = await run(['/usr/bin/open', found.path])
+      return ok ? { ok, say: `Opening ${found.name}.` } : { ok, say: `${found.name} wouldn't open.` }
+    }
+    case 'new_tab':
+      return instantKey('cmd+t')
+    case 'next_tab':
+      return instantKey('ctrl+tab')
+    case 'previous_tab':
+      return instantKey('ctrl+shift+tab')
+    case 'stop':
+      stopMac(60)
+      return { ok: true, say: 'Stopped.' }
+    default:
+      return { ok: false, say: "I don't know that Mac command." }
+  }
 }
 
 Bun.serve({
@@ -382,6 +472,17 @@ Bun.serve({
         deliver(id, text, source)
         logActivity({ ts: new Date().toISOString(), direction: 'in', source, text: text.slice(0, 100) })
         return Response.json({ ok: true, id, delivered_to: clients.size, clients: clients.size })
+      })()
+    }
+
+    // ── Instant Mac commands (fixed list, no Claude call) ───────────────
+    if (url.pathname === '/instant' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      return (async () => {
+        const body = await req.json().catch(() => ({})) as { action?: string; app?: string }
+        const result = await runInstant(body.action ?? '', body.app)
+        logActivity({ ts: new Date().toISOString(), direction: 'in', source: 'instant', text: `${body.action ?? ''} ${body.app ?? ''}`.trim() })
+        return Response.json(result, { status: result.ok ? 200 : 400 })
       })()
     }
 

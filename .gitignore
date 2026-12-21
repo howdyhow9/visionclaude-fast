@@ -76,3 +76,6 @@ __pycache__/
 faces.json
 faces.json.tmp
 .venv/
+
+# Compiled Mac control helper (built from axhelper.swift on first use)
+ClaudeVision/channel/mac-control/axhelper
