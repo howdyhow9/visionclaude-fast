@@ -234,6 +234,8 @@ class SpeechManager: NSObject, ObservableObject {
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
+        request.contextualStrings = ["Jarvis", "Hey Jarvis", "Grok", "Grok bot", "ask Grok", "ask my bot"]
+            + BotRelay.names.flatMap { [$0, "\($0) bot", "ask \($0)"] }
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         if speechRecognizer?.supportsOnDeviceRecognition == true {
@@ -341,9 +343,32 @@ class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// Words a sentence rarely ends on. If the text so far ends with one ("ask Grok bot",
+    /// "what's the", "remind me to"), wait longer before treating the pause as the end.
+    private static let unfinishedEndings: Set<String> = [
+        "ask", "my", "the", "a", "an", "to", "for", "on", "about", "and", "or", "of", "in", "with",
+        "is", "are", "what", "what's", "whats", "who", "who's", "how", "when", "where", "why", "which",
+        "can", "could", "would", "will", "please", "tell", "me", "from", "at", "if", "that", "but", "so",
+        "then", "question", "jarvis", "hey", "bot", "grok", "grog", "crock", "crockpot", "crock-pot", "pot",
+        "um", "uh", "like", "set", "remind", "send", "open", "play", "search", "find", "turn", "check"
+    ]
+
+    static func soundsUnfinished(_ text: String) -> Bool {
+        let words = text.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'-"))) }
+            .filter { !$0.isEmpty }
+        guard let last = words.last else { return false }
+        if text.trimmingCharacters(in: .whitespaces).hasSuffix("?") { return false }
+        let botWords = Set(BotRelay.names.flatMap { $0.lowercased().split(separator: " ").map(String.init) })
+        return unfinishedEndings.contains(last) || botWords.contains(last)
+    }
+
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: pauseThreshold, repeats: false) { [weak self] _ in
+        let wait = Self.soundsUnfinished(transcribedText) ? max(pauseThreshold, 1.5) + 1.5 : pauseThreshold
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.handleSpeechPause() }
         }
     }

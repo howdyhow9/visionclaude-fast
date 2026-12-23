@@ -13,16 +13,45 @@ class ModeManager: ObservableObject {
 
     init() {
         loadModes()
+        refreshBotChips()
+        botObserver = NotificationCenter.default.addObserver(forName: .botsChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshBotChips() }
+        }
     }
 
     // MARK: - Visible Modes (for the selector bar)
 
     var visibleModes: [VisionMode] {
-        allModes.filter { mode in
+        var modes = allModes.filter { mode in
             if mode.isBuiltIn && hiddenBuiltInModeIds.contains(mode.id) {
                 return false
             }
             return true
+        }
+        let chips = botChips
+        if !chips.isEmpty, let i = modes.firstIndex(where: { $0.id == VisionMode.grokBot.id }) {
+            modes.insert(contentsOf: chips, at: i + 1)
+        } else {
+            modes.insert(contentsOf: chips, at: min(1, modes.count))
+        }
+        return modes
+    }
+
+    /// One chip per extra bot (names only; no secrets).
+    @Published private(set) var botChips: [VisionMode] = []
+    private var botObserver: NSObjectProtocol?
+
+    private func refreshBotChips() {
+        // Older versions saved one bot without a name list: migrate it once.
+        if BotRelay.names.isEmpty {
+            let bots = BotRelay.all()
+            if !bots.isEmpty { try? BotRelay.saveAll(bots); return }
+        }
+        botChips = BotRelay.names
+            .filter { $0.caseInsensitiveCompare("Grok") != .orderedSame }
+            .map(VisionMode.botChip(named:))
+        if let name = VisionMode.botName(activeMode), !BotRelay.names.contains(name) {
+            activeMode = VisionMode.general
         }
     }
 
@@ -87,12 +116,25 @@ class ModeManager: ObservableObject {
         if let hiddenIds = UserDefaults.standard.stringArray(forKey: Self.hiddenModesKey) {
             hiddenBuiltInModeIds = Set(hiddenIds)
         }
+        // One-time: hide the trade chips (mechanic, plumber…) for existing installs too.
+        let migrated = "VisionClaude_ModesV2"
+        if !UserDefaults.standard.bool(forKey: migrated) {
+            hiddenBuiltInModeIds.formUnion(VisionMode.hiddenByDefault)
+            saveHiddenModes()
+            UserDefaults.standard.set(true, forKey: migrated)
+        }
 
         // Load active mode
         if let activeModeId = UserDefaults.standard.string(forKey: Self.activeModeKey),
            let savedMode = modes.first(where: { $0.id == activeModeId }) {
             activeMode = savedMode
+        } else if let activeModeId = UserDefaults.standard.string(forKey: Self.activeModeKey),
+                  activeModeId.hasPrefix("bot:"), BotRelay.names.contains(String(activeModeId.dropFirst(4))) {
+            activeMode = VisionMode.botChip(named: String(activeModeId.dropFirst(4)))
         } else {
+            activeMode = VisionMode.general
+        }
+        if activeMode.isBuiltIn && hiddenBuiltInModeIds.contains(activeMode.id) {
             activeMode = VisionMode.general
         }
     }

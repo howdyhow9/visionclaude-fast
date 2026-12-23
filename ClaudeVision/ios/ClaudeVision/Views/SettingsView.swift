@@ -191,10 +191,10 @@ struct SettingsView: View {
             NavigationLink {
                 BotRelayView()
             } label: {
-                Label("Existing Grok Bot", systemImage: "bolt.horizontal.circle")
+                Label("Grok Bots", systemImage: "bolt.horizontal.circle")
             }
         } footer: {
-            Text("Route “Ask my bot …” to a Grok Bot webhook through the Mac tunnel. Jarvis/Claude stays the default for everything else. Only one glasses app can be connected — keep VisionClaude.")
+            Text("Talk to one or more Grok Bots: “ask Grok …”, “ask Research bot …”, or tap a bot’s chip. Claude stays the default for everything else.")
         }
     }
 

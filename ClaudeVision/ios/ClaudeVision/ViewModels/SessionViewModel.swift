@@ -18,6 +18,9 @@ class SessionViewModel: ObservableObject {
     private var grokHistory: [GrokAPI.Turn] = []
     private var grokRequest: Task<String, Error>?
     private var botRequest: Task<Void, Never>?
+    /// After a bare "ask Grok bot", the next thing said goes to the bot.
+    private var botFollowUpUntil: Date?
+    private var botFollowUpName: String?
     private var generation = UUID()
 
     @Published var state: SessionState = .disconnected
@@ -501,6 +504,30 @@ class SessionViewModel: ObservableObject {
     /// Easy questions (greetings, time, date) are answered on the phone instantly; the rest go to Claude.
     /// "Ask my bot …" is routed to the Existing Grok Bot webhook before Claude or Grok API.
     private func answerOrSend(_ text: String) async {
+        if let until = botFollowUpUntil, Date() < until, !text.isEmpty, !WakeWord.isStopCommand(text) {
+            botFollowUpUntil = nil
+            await askExistingBot(text, displayed: text, botName: botFollowUpName)
+            return
+        }
+        botFollowUpUntil = nil
+        // A bot by name: "ask Research bot …", "Coach bot, …". Grok phrasings are handled below.
+        let otherBots = BotRelay.names.filter { $0.caseInsensitiveCompare("Grok") != .orderedSame }
+        if !isProcessing, let hit = BotVoice.namedRequest(text, names: otherBots) {
+            if hit.question.isEmpty {
+                botFollowUpName = hit.name
+                botFollowUpUntil = Date().addingTimeInterval(25)
+                speakInstant(user: text, answer: "What shall I ask \(Self.spoken(hit.name)), Sir?")
+            } else {
+                await askExistingBot(hit.question, displayed: text, botName: hit.name)
+            }
+            return
+        }
+        if !isProcessing, BotVoice.isBareInvocation(text) {
+            botFollowUpName = nil
+            botFollowUpUntil = Date().addingTimeInterval(25)
+            speakInstant(user: text, answer: "What shall I ask Grok, Sir?")
+            return
+        }
         let corrected = BotVoice.correctInvocation(text)
         if let question = BotVoice.request(
             corrected,
@@ -510,7 +537,17 @@ class SessionViewModel: ObservableObject {
             return
         }
         // Device commands (battery, flashlight, volume, timers, "lock my Mac" …) skip Claude entirely.
-        if !isProcessing, let command = InstantCommands.match(text) {
+        let instant = isProcessing ? nil : InstantCommands.match(text)
+        // Grok Bot chip selected: everything else goes straight to the bot.
+        if instant == nil, !text.isEmpty, modeManager.activeMode.id == VisionMode.grokBot.id {
+            await askExistingBot(text, displayed: text)
+            return
+        }
+        if instant == nil, !text.isEmpty, let name = VisionMode.botName(modeManager.activeMode) {
+            await askExistingBot(text, displayed: text, botName: name)
+            return
+        }
+        if let command = instant {
             currentTranscription = ""
             let answer = await InstantCommands.run(command)
             speakInstant(user: text, answer: answer)
@@ -534,7 +571,12 @@ class SessionViewModel: ObservableObject {
     }
 
     /// Webhook → Grok Bot routine → Mac tunnel reply → Apple TTS (text only, no camera).
-    private func askExistingBot(_ question: String, displayed: String) async {
+    private static func spoken(_ name: String) -> String {
+        name.lowercased().hasSuffix("bot") ? name : name + " bot"
+    }
+
+    /// No name: the bot called Grok, else the first one saved.
+    private func askExistingBot(_ question: String, displayed: String, botName: String? = nil) async {
         guard !isProcessing else { return }
         isProcessing = true
         botRequest?.cancel()
@@ -546,12 +588,15 @@ class SessionViewModel: ObservableObject {
         if speechManager.isSpeaking { speechManager.stopSpeaking() }
         state = .thinking
         let current = generation
+        let name = botName ?? (BotRelay.names.first { $0.caseInsensitiveCompare("Grok") == .orderedSame } ?? BotRelay.names.first ?? "Grok")
+        // Say something right away: the bot's routine can take a while to start.
+        speechManager.speak("Asking \(Self.spoken(name)), Sir.", appleOnly: true)
         let style = "For your own spoken answer, be warm, concise and lightly witty. Address me as Sir. Preserve any quoted text and verbatim email exactly."
         let task = Task { @MainActor in
             let answer: String
             do {
-                guard let relay = BotRelay.load() else {
-                    throw BotRelay.Problem("Unlock the phone and set up Existing Grok Bot in Settings.")
+                guard let relay = BotRelay.named(name) ?? BotRelay.load() else {
+                    throw BotRelay.Problem("Unlock the phone and set up your bots in Settings, under Grok Bots.")
                 }
                 answer = try await relay.ask(question + "\n" + style) { status in
                     guard current == self.generation else { return }
@@ -577,6 +622,8 @@ class SessionViewModel: ObservableObject {
                 self.resumeWakeListening(after: 0.1)
                 return
             }
+            if self.speechManager.isSpeaking { self.speechManager.stopSpeaking() }
+            if self.speechManager.isListening { self.speechManager.stopListening() }
             self.state = .speaking
             self.speechManager.speak(answer, appleOnly: true)
             self.observeSpeechCompletion()

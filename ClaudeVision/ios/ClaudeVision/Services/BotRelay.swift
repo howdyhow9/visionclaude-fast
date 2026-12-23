@@ -22,9 +22,77 @@ enum BotVoice {
     }
 
     /// Returns the question after a recognized "Ask my bot" prefix (including STT mishears), or nil.
+    /// Apple Speech mishears "Grok" as these.
+    private static let grokWord =
+        #"(?:(?:crock|croc|grok|grog|crook|rock)[\s-]?pots?|grok|grock|groc|growk|grog|grogg|groch|grak|grawk|grohk|gro?ck|crock|croc|krok|brock|broke|groke|grow|grows|growth|grub|rock|rok|crook|grokk|g\.?r\.?o\.?k)"#
+
+    /// Other ways of saying it: "ask Grok …", "ask a question on Grok bot …",
+    /// "question for my Grok bot …", "Grok bot, …". All become "Ask my bot …".
+    static func alternatePhrasing(_ raw: String) -> String {
+        let bot = #"(?:\s+(?:"# + botAlternates + #"))?"#
+        let grok = #"(?:my\s+|the\s+)?"# + grokWord + bot
+        let patterns = [
+            #"^\s*(?:(?:please|can you|could you|hey)\s+)?ask\s+(?:(?:a|this|my)\s+)?question\s+(?:on|to|for|with|in)\s+"# + grok,
+            #"^\s*(?:(?:please|can you|could you|hey)\s+)?(?:a\s+)?question\s+for\s+"# + grok,
+            #"^\s*(?:(?:please|can you|could you|hey)\s+)?ask\s+"# + grok,
+            #"^\s*(?:hey\s+)?"# + grokWord + #"\s+(?:"# + botAlternates + #")(?=\s*[,.:;!?-])"#,
+            #"^\s*(?:hey\s+)?(?:crock|croc|grok|grog)[\s-]?pots?(?=\s*[,.:;!?-])"#,
+            // No comma: "Grok bot what's the weather", "crockpot tell me a joke".
+            #"^\s*(?:hey\s+)?(?:"# + grokWord + #"\s+(?:"# + botAlternates + #")|(?:crock|croc|grok|grog)[\s-]?pots?)(?=\s+(?:what|what's|who|who's|how|when|where|why|which|tell|can|could|would|is|are|do|does|did|give|summarize|find|search|show|explain|please|write|translate)\b)"#,
+        ]
+        for p in patterns {
+            let re = p + #"(?=[\s,.:;!?-]+[^\s\p{P}])"#
+            if let r = raw.range(of: re, options: [.caseInsensitive, .regularExpression]) {
+                return "Ask my bot" + raw[r.upperBound...]
+            }
+        }
+        return raw
+    }
+
+    /// Just the invocation with no question yet: "ask Grok bot", "ask crockpot", "Grok bot",
+    /// "ask a question on Grok bot". Jarvis then asks what to send.
+    static func isBareInvocation(_ raw: String) -> Bool {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let lead = #"^(?:(?:please|can you|could you|hey|okay|ok)\s+)*"#
+        let ask = #"(?:(?:ask|talk to|open|use)\s+(?:(?:a|this|my)\s+)?(?:question\s+)?(?:(?:on|to|for|with|in)\s+)?|(?:a\s+)?question\s+for\s+)?"#
+        let who = #"(?:my\s+|the\s+)?(?:"# + grokWord + #"(?:\s+(?:"# + botAlternates + #"))?|(?:"# + botAlternates + #"))"#
+        let re = lead + ask + who + "$"
+        guard t.range(of: re, options: [.caseInsensitive, .regularExpression]) != nil else { return false }
+        // A bare "rock"/"growth"/"bot" alone is not an invocation; it needs "ask…" or "Grok"/"bot" pairing.
+        let lower = t.lowercased()
+        return lower.contains("ask") || lower.contains("question") || lower.contains("talk to")
+            || lower.range(of: #"(grok|grog|crock|croc)"#, options: .regularExpression) != nil
+    }
+
+    /// "Ask Research bot what's new", "Coach bot, plan my week", "ask my Coach …" → that bot.
+    /// Returns the bot's name and the question ("" when only the bot was named).
+    static func namedRequest(_ raw: String, names: [String]) -> (name: String, question: String)? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for name in names.sorted(by: { $0.count > $1.count }) {
+            var core = name.trimmingCharacters(in: .whitespaces)
+            if core.lowercased().hasSuffix(" bot") { core = String(core.dropLast(4)) }
+            guard !core.isEmpty else { continue }
+            let n = NSRegularExpression.escapedPattern(for: core)
+                .replacingOccurrences(of: " ", with: #"\s+"#)
+            let lead = #"^(?:(?:please|can you|could you|hey|okay|ok)\s+)*"#
+            let patterns = [
+                lead + #"(?:ask|tell|message|talk to)\s+(?:a\s+question\s+(?:on|to|for)\s+)?(?:my\s+|the\s+)?"# + n + #"(?:\s+(?:"# + botAlternates + #"))?(?=$|[\s,.:;!?-])"#,
+                lead + n + #"\s+(?:"# + botAlternates + #")(?=$|[\s,.:;!?-])"#,
+            ]
+            for p in patterns {
+                if let r = text.range(of: p, options: [.caseInsensitive, .regularExpression]) {
+                    let q = String(text[r.upperBound...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+                    return (name, q)
+                }
+            }
+        }
+        return nil
+    }
+
     static func request(_ raw: String, enabled: Bool) -> String? {
         guard enabled else { return nil }
-        let input = correctInvocation(raw)
+        let input = correctInvocation(alternatePhrasing(raw))
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         let re = #"^(?:(?:please|can you|could you)\s+)?ask\s+(?:my(?:\s+grok)?|grok|the)\s+(?:"#
             + botAlternates + #")\b"#
@@ -51,10 +119,77 @@ private final class NoBotRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 /// Webhook → Grok Bot routine → Mac MCP `openvision_reply` → spoken answer on the phone.
-struct BotRelay: Codable {
+extension Notification.Name {
+    static let botsChanged = Notification.Name("botsChanged")
+}
+
+struct BotRelay: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var name = "Grok"
     var webhook = ""
     var key = ""
     var tunnel = ""
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Grok"
+        webhook = try c.decodeIfPresent(String.self, forKey: .webhook) ?? ""
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        tunnel = try c.decodeIfPresent(String.self, forKey: .tunnel) ?? ""
+    }
+
+    /// "Grok" → "Grok bot", "Research bot" stays as is: how Jarvis says the name.
+    var spokenName: String {
+        name.lowercased().hasSuffix("bot") ? name : name + " bot"
+    }
+
+    // MARK: Several bots (all share the Mac relay)
+
+    private static var listQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ClaudeVision.botRelay",
+            kSecAttrAccount as String: "bots"
+        ]
+    }
+
+    /// Every saved bot, the default (first) one first. Falls back to the single bot saved by older versions.
+    static func all() -> [BotRelay] {
+        var q = listQuery
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        if SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data,
+           let bots = try? JSONDecoder().decode([BotRelay].self, from: data) {
+            return bots
+        }
+        return loadLegacy().map { [$0] } ?? []
+    }
+
+    static func saveAll(_ bots: [BotRelay]) throws {
+        let attrs: [String: Any] = [
+            kSecValueData as String: try JSONEncoder().encode(bots),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        var code = SecItemUpdate(listQuery as CFDictionary, attrs as CFDictionary)
+        if code == errSecItemNotFound {
+            code = SecItemAdd(listQuery.merging(attrs) { _, new in new } as CFDictionary, nil)
+        }
+        guard code == errSecSuccess else { throw Problem("Could not save the bot in Keychain.") }
+        SecItemDelete(query as CFDictionary) // the old single-bot item
+        UserDefaults.standard.set(!bots.isEmpty, forKey: "existingBot.enabled")
+        UserDefaults.standard.set(bots.map(\.name), forKey: "existingBot.names")
+        NotificationCenter.default.post(name: .botsChanged, object: nil)
+    }
+
+    /// Saved bot names, readable even while the phone is locked (no secrets).
+    static var names: [String] { UserDefaults.standard.stringArray(forKey: "existingBot.names") ?? [] }
+
+    static func named(_ name: String) -> BotRelay? {
+        all().first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
 
     static var query: [String: Any] {
         [
@@ -64,7 +199,10 @@ struct BotRelay: Codable {
         ]
     }
 
-    static func load() -> Self? {
+    /// The default bot.
+    static func load() -> Self? { all().first }
+
+    private static func loadLegacy() -> Self? {
         var q = query
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
@@ -112,22 +250,28 @@ struct BotRelay: Codable {
             throw Problem("Check the routine URL, key and tunnel. The routine URL must come from Grok Bot.")
         }
         if relay.path == "/mcp" { tunnel = relay.deletingLastPathComponent().absoluteString }
-        let attrs: [String: Any] = [
-            kSecValueData as String: try JSONEncoder().encode(self),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]
-        var code = SecItemUpdate(Self.query as CFDictionary, attrs as CFDictionary)
-        if code == errSecItemNotFound {
-            code = SecItemAdd(Self.query.merging(attrs) { _, new in new } as CFDictionary, nil)
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { name = "Grok" }
+        var bots = Self.all()
+        if bots.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            throw Problem("Another bot is already called \(name). Pick a different name.")
         }
-        guard code == errSecSuccess else { throw Problem("Could not save the routine in Keychain.") }
-        UserDefaults.standard.set(true, forKey: "existingBot.enabled")
+        if let i = bots.firstIndex(where: { $0.id == id }) { bots[i] = self } else { bots.append(self) }
+        // All bots reply through the same Mac relay.
+        for i in bots.indices { bots[i].tunnel = tunnel }
+        try Self.saveAll(bots)
+    }
+
+    static func remove(id: String) {
+        try? saveAll(all().filter { $0.id != id })
     }
 
     static func disconnect() {
         SecItemDelete(query as CFDictionary)
-        UserDefaults.standard.set(false, forKey: "existingBot.enabled")
+        try? saveAll([])
     }
+
+    nonisolated(unsafe) private static var lastHealthy: [String: Date] = [:]
 
     func ask(_ question: String, onStatus: (@MainActor (String) -> Void)? = nil) async throws -> String {
         await onStatus?("Checking the Mac tunnel…")
@@ -137,13 +281,17 @@ struct BotRelay: Codable {
         let session = URLSession(configuration: .ephemeral, delegate: NoBotRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        var health = URLRequest(url: relay.appendingPathComponent("health"), timeoutInterval: 8)
-        health.cachePolicy = .reloadIgnoringLocalCacheData
-        let (hello, status) = try await session.data(for: health)
-        let service = (try? JSONSerialization.jsonObject(with: hello) as? [String: Any])?["service"] as? String
-        guard (status as? HTTPURLResponse)?.statusCode == 200,
-              service == "OpenVision" || service == "VisionClaude"
-        else { throw Problem("The Mac relay is offline. Check the tunnel URL.") }
+        // The health check costs a round trip; skip it if the relay answered in the last 10 minutes.
+        if Date().timeIntervalSince(Self.lastHealthy[tunnel] ?? .distantPast) > 600 {
+            var health = URLRequest(url: relay.appendingPathComponent("health"), timeoutInterval: 8)
+            health.cachePolicy = .reloadIgnoringLocalCacheData
+            let (hello, status) = try await session.data(for: health)
+            let service = (try? JSONSerialization.jsonObject(with: hello) as? [String: Any])?["service"] as? String
+            guard (status as? HTTPURLResponse)?.statusCode == 200,
+                  service == "OpenVision" || service == "VisionClaude"
+            else { throw Problem("The Mac relay is offline. Check the tunnel URL.") }
+            Self.lastHealthy[tunnel] = Date()
+        }
         try Task.checkCancellation()
 
         let secret = SHA256.hash(data: Data(Self.randomSecret().utf8)).map { String(format: "%02x", $0) }.joined()
@@ -173,12 +321,18 @@ struct BotRelay: Codable {
             await onStatus?(
                 "Webhook accepted. Waiting for openvision_reply (\(remaining)s left). Check the Grok Bot routine for an approval prompt."
             )
-            try await Task.sleep(nanoseconds: 2_000_000_000)
-            let (data, response) = try await session.data(for: read)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let data: Data, response: URLResponse
+            do { (data, response) = try await session.data(for: read) } catch {
+                Self.lastHealthy[tunnel] = nil
+                if Task.isCancelled { throw error }
+                throw Problem("The Mac relay is offline. Check the tunnel URL.")
+            }
             if (response as? HTTPURLResponse)?.statusCode == 204 { continue }
             struct Reply: Decodable { let answer: String }
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let answer = try? JSONDecoder().decode(Reply.self, from: data).answer else {
+                Self.lastHealthy[tunnel] = nil
                 throw Problem("The reply connector is unavailable. Check your Mac.")
             }
             return String(answer.prefix(2000))
@@ -189,63 +343,121 @@ struct BotRelay: Codable {
     }
 }
 
+/// Settings → Grok Bots: every bot you can talk to, plus the shared Mac relay.
 struct BotRelayView: View {
-    @State private var relay = BotRelay.load() ?? BotRelay()
+    @State private var bots: [BotRelay] = []
+    @State private var tunnel = ""
+    @State private var feedback = ""
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(bots) { bot in
+                    NavigationLink {
+                        BotEditView(bot: bot, tunnel: tunnel, isDefault: bot.id == bots.first?.id, onDone: reload)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(bot.spokenName)
+                            Text(bot.id == bots.first?.id ? "Default · “ask Grok …”, “ask my bot …”" : "“ask \(bot.spokenName) …”")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { idx in
+                    for i in idx { BotRelay.remove(id: bots[i].id) }
+                    reload()
+                }
+                NavigationLink {
+                    BotEditView(bot: Self.newBot(after: bots), tunnel: tunnel, isDefault: bots.isEmpty, onDone: reload)
+                } label: {
+                    Label("Add bot", systemImage: "plus.circle")
+                }
+            } header: {
+                Text("Your bots")
+            } footer: {
+                Text("Each bot needs its own read-only webhook routine and the OpenVision connector (same tunnel and Authorization header for all). The first bot answers “ask Grok …” and the Grok Bot chip; others get their own chip and answer to their name.")
+            }
+
+            if !feedback.isEmpty { Section { Text(feedback) } }
+        }
+        .navigationTitle("Grok Bots")
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        bots = BotRelay.all()
+        tunnel = bots.first?.tunnel ?? ""
+    }
+
+    private static func newBot(after bots: [BotRelay]) -> BotRelay {
+        var b = BotRelay()
+        b.name = bots.isEmpty ? "Grok" : ""
+        b.tunnel = bots.first?.tunnel ?? ""
+        return b
+    }
+}
+
+/// Add or change one bot.
+struct BotEditView: View {
+    @State var bot: BotRelay
+    var tunnel: String
+    var isDefault: Bool
+    var onDone: () -> Void
     @State private var feedback = ""
     @State private var test: Task<Void, Never>?
-    @AppStorage("existingBot.enabled") private var enabled = false
+    @Environment(\.dismiss) private var dismiss
 
     private var busy: Bool { test != nil }
 
     var body: some View {
         Form {
             Section {
-                SecureField("Routine webhook URL", text: $relay.webhook)
-                SecureField("Routine key", text: $relay.key)
-                TextField("Mac tunnel URL", text: $relay.tunnel)
+                TextField("Name (e.g. Research, Coach)", text: $bot.name)
+                    .textInputAutocapitalization(.words)
+                SecureField("Routine webhook URL", text: $bot.webhook)
+                SecureField("Routine key", text: $bot.key)
+                TextField("Mac tunnel URL (shared by all bots)", text: $bot.tunnel)
             } header: {
-                Text("Grok Bot routine")
+                Text(isDefault ? "Default bot" : "Bot")
             } footer: {
-                Text("Use the HTTPS webhook and key from your Bot’s routine. Paste only the tunnel base address (from Start test.command) in the last field. Keep the iPhone unlocked and the Mac awake.")
+                Text("Say “ask \(bot.name.isEmpty ? "Name" : bot.spokenName) …”. Use a short name that’s easy to say. Paste the webhook URL and key from this bot’s routine, and the tunnel base address (no /mcp). Changing the tunnel here updates it for every bot.")
             }
             .disabled(busy)
             .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
 
             Section {
-                Button("Save and enable") {
+                Button("Save") {
                     do {
-                        try relay.save()
+                        try bot.save()
                         feedback = "Saved. Test the connection below."
+                        onDone()
                     } catch {
                         feedback = error.localizedDescription
                     }
                 }
-                if enabled {
-                    Button("Test saved connection") {
-                        guard let saved = BotRelay.load() else {
-                            feedback = "Unlock and save the settings again."
-                            return
-                        }
-                        test = Task { @MainActor in
-                            defer { test = nil }
-                            do {
-                                let result = try await saved.ask(
-                                    "Connection test. Call the OpenVision tool openvision_reply exactly once with the webhook request_id unchanged and answer set to VisionClaude connected. Do not use Gmail or other tools. A chat response alone will not reach the phone.",
-                                    onStatus: { feedback = $0 }
-                                )
-                                feedback = "Reply received. " + result
-                            } catch {
-                                feedback = Task.isCancelled
-                                    ? "Stopped waiting. A submitted routine may still finish."
-                                    : error.localizedDescription
-                            }
+                Button("Test connection") {
+                    let saved = bot
+                    test = Task { @MainActor in
+                        defer { test = nil }
+                        do {
+                            let result = try await saved.ask(
+                                "Connection test. Call the OpenVision tool openvision_reply exactly once with the webhook request_id unchanged and answer set to VisionClaude connected. Do not use Gmail or other tools. A chat response alone will not reach the phone.",
+                                onStatus: { feedback = $0 }
+                            )
+                            feedback = "Reply received. " + result
+                        } catch {
+                            feedback = Task.isCancelled
+                                ? "Stopped waiting. A submitted routine may still finish."
+                                : error.localizedDescription
                         }
                     }
-                    Button("Disconnect", role: .destructive) {
-                        BotRelay.disconnect()
-                        relay = BotRelay()
-                        feedback = ""
+                }
+                .disabled(bot.webhook.isEmpty || bot.key.isEmpty || bot.tunnel.isEmpty)
+                if BotRelay.all().contains(where: { $0.id == bot.id }) {
+                    Button("Remove this bot", role: .destructive) {
+                        BotRelay.remove(id: bot.id)
+                        onDone()
+                        dismiss()
                     }
                 }
             }
@@ -260,11 +472,10 @@ struct BotRelayView: View {
                     }
                 }
                 if !feedback.isEmpty { Text(feedback) }
-            } footer: {
-                Text("Say “Hey Jarvis, ask my bot” followed by your question. Replies pass through the Mac tunnel. Speech stays on this phone. Your bot may keep its own history. Start the Mac connector from ClaudeVision/GrokBotConnector.")
             }
         }
+        .onAppear { if bot.tunnel.isEmpty { bot.tunnel = tunnel } }
         .onDisappear { test?.cancel() }
-        .navigationTitle("Existing Grok Bot")
+        .navigationTitle(bot.name.isEmpty ? "New bot" : bot.spokenName)
     }
 }

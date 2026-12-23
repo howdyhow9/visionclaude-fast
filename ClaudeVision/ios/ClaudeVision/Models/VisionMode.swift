@@ -29,11 +29,22 @@ struct VisionMode: Identifiable, Codable, Equatable {
 
     static let general = VisionMode(
         id: "general",
-        name: "General",
+        name: "Jarvis",
         icon: "eye.fill",
         color: "#E87B35",
         systemPrompt: "You are a versatile vision assistant. Describe what you see in the image clearly and concisely. Answer questions about objects, text, scenes, and context visible in the frame. Provide helpful observations and actionable information based on the visual input.",
         quickActions: ["What do you see?", "Read the text", "Describe this scene", "What is this?"],
+        isBuiltIn: true
+    )
+
+    /// Everything said while this chip is on goes to your Grok Bot (no "ask my bot" needed).
+    static let grokBot = VisionMode(
+        id: "grok_bot",
+        name: "Grok Bot",
+        icon: "bolt.horizontal.circle.fill",
+        color: "#8B5CF6",
+        systemPrompt: "Questions go to your Grok Bot through the Mac relay.",
+        quickActions: ["Summarize my unread email", "What's on my calendar today?", "What's in the news?"],
         isBuiltIn: true
     )
 
@@ -118,6 +129,28 @@ struct VisionMode: Identifiable, Codable, Equatable {
     )
 
     static let builtInModes: [VisionMode] = [
-        general, mechanic, hvac, plumber, electrician, qrScanner, inventory, safetyInspector, documentReader
+        general, grokBot, documentReader, qrScanner, mechanic, hvac, plumber, electrician, qrScanner, inventory, safetyInspector
+    ]
+
+    /// A chip for each extra bot saved in Settings (the first/Grok one uses the Grok Bot chip).
+    static func botChip(named name: String) -> VisionMode {
+        VisionMode(
+            id: "bot:" + name,
+            name: name.lowercased().hasSuffix("bot") ? name : name + " Bot",
+            icon: "bolt.horizontal.circle",
+            color: "#A855F7",
+            systemPrompt: "Questions go to your \(name) bot through the Mac relay.",
+            quickActions: [],
+            isBuiltIn: false
+        )
+    }
+
+    static func botName(_ mode: VisionMode) -> String? {
+        mode.id.hasPrefix("bot:") ? String(mode.id.dropFirst(4)) : nil
+    }
+
+    /// Trade-specific chips hidden by default (turn them back on in Settings → Modes).
+    static let hiddenByDefault: Set<String> = [
+        "mechanic", "hvac", "plumber", "electrician", "inventory", "safety_inspector"
     ]
 }
