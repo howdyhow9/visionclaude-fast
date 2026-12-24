@@ -2,6 +2,7 @@
 node_modules/
 server/node_modules/
 package-lock.json
+!/ClaudeVision/server/package-lock.json
 
 # Build output
 server/dist/
@@ -79,3 +80,14 @@ faces.json.tmp
 
 # Compiled Mac control helper (built from axhelper.swift on first use)
 ClaudeVision/channel/mac-control/axhelper
+
+# Local credentials and signing material
+.env.*
+!.env.example
+!.env.*.example
+*.env
+*.p8
+*.p12
+*.pfx
+*.key
+*.mobileprovision
